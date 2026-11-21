@@ -1,0 +1,226 @@
+# Set Up
+import pandas as pd
+from pathlib import Path
+import numpy as np
+import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader, Dataset
+import torch.nn.functional as F
+import os
+from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, confusion_matrix
+
+# Load Dataset
+current_dir = Path(".").resolve()
+dataset_path = current_dir / "data"
+
+x_train = pd.read_csv(dataset_path / "x_train.csv")
+y_train = pd.read_csv(dataset_path / "y_train.csv")
+x_test = pd.read_csv(dataset_path / "x_test.csv")
+y_test = pd.read_csv(dataset_path / "y_test.csv")
+
+class MarketingDataset(Dataset):
+    def __init__(self, feature_df, label_df, folds=None):
+        self.x = torch.tensor(feature_df.to_numpy(), dtype=torch.float32)
+        self.y = torch.tensor(label_df.to_numpy(), dtype=torch.float32)
+
+    def __len__(self):
+        return len(self.x)
+
+    def __getitem__(self, item):
+        x_row = self.x[item]
+        y_row = self.y[item]
+        return x_row, y_row
+
+train_dataset = MarketingDataset(x_train, y_train)
+test_dataset = MarketingDataset(x_test, y_test)
+
+train_loader = DataLoader(
+    train_dataset, 
+    batch_size=64, 
+    num_workers=1,
+    shuffle=True,
+    persistent_workers=True
+)
+
+test_loader = DataLoader(
+    test_dataset, 
+    batch_size=64, 
+    num_workers=1,
+    shuffle=False,
+    persistent_workers=True
+)
+
+# Create Model
+class BNN(nn.Module):
+    def __init__(self, num_input_features=8) -> None:
+        super().__init__()
+
+        dropout_rate = 0.2
+
+        self.blinear1 = nn.Linear(num_input_features, 128)
+        self.dropout1 = nn.Dropout(p=dropout_rate)
+
+        self.blinear2 = nn.Linear(128, 64)
+        self.dropout2 = nn.Dropout(p=dropout_rate)
+
+        self.blinear3 = nn.Linear(64,32)
+        self.dropout3 = nn.Dropout(p=dropout_rate)
+
+        self.output = nn.Linear(32,1)
+        self.sigmoid = nn.Sigmoid()
+
+    def forward(self, x):
+        x = F.gelu(self.blinear1(x))
+        x = self.dropout1(x)
+
+        x = F.gelu(self.blinear2(x))
+        x = self.dropout2(x)
+
+        x = F.gelu(self.blinear3(x))
+        x = self.dropout3(x)
+
+        x = self.output(x)
+        results = {
+            "logits" : x,
+            "probabilities" : self.sigmoid(x)
+        }
+
+        return results
+
+if __name__ == '__main__':
+    device ="cuda" if torch.cuda.is_available() else "cpu"
+
+    print(torch.__version__)
+    print(torch.version.cuda)
+    print(torch.cuda.is_available())
+    print("Device:",device)
+
+    # Instantiate Model
+    model = BNN(num_input_features=x_train.shape[1])
+    model.to(device)
+    print("Features:", x_train.shape[1])
+            
+    # Train Model
+    epochs = 50
+
+    optimiser = torch.optim.Adam(model.parameters(), lr=3e-4)
+    loss_fn = nn.BCEWithLogitsLoss()
+
+    print("Training Started")
+
+    for epoch in range(epochs):
+        running_correct = 0
+        running_total = 0
+        running_loss = 0
+        model.train()
+        for i, (inputs, labels) in enumerate(train_loader):
+            inputs = inputs.to(device)
+            labels = labels.to(device)
+
+            logits = model(inputs)["logits"]
+            optimiser.zero_grad()
+            loss = loss_fn(logits, labels)
+            loss.backward()
+            optimiser.step()
+
+            predictions = (torch.sigmoid(logits) > 0.5).float()
+            correct = (predictions == labels).sum()
+            total = labels.numel()
+
+            running_loss += loss.item()
+            running_correct += correct.item()
+            running_total += total
+
+
+        train_loss = running_loss / len(train_loader)
+        train_acc = running_correct / running_total * 100
+
+        model.train() # keep dropout active
+        test_running_loss = 0
+        test_running_correct = 0
+        test_running_total = 0
+
+        iterations = 30
+
+        with torch.no_grad():
+            for inputs, labels in test_loader:
+                inputs = inputs.to(device)
+                labels = labels.to(device)
+                 # Approximate Bayesian Inference via repeated inference
+                mean_probabilities = torch.zeros(inputs.size(0), 1).to(device)
+                mean_logits = torch.zeros(inputs.size(0), 1).to(device)
+                for _ in range(iterations):
+                    outputs = model(inputs)
+                    logits = outputs["logits"]
+                    probabilities = outputs["probabilities"]
+                    mean_probabilities += probabilities
+                    mean_logits += logits
+    
+                mean_logits /= iterations
+                mean_probabilities /= iterations
+
+                loss = loss_fn(mean_logits, labels)
+                predictions = (mean_probabilities > 0.5).float()
+
+                test_running_loss += loss.item() * inputs.size(0)
+                test_running_correct += (predictions == labels).sum().item()
+                test_running_total += labels.numel()
+
+        test_loss = test_running_loss / len(test_dataset)
+        test_acc = test_running_correct / test_running_total * 100
+        print(
+            f"Epoch {epoch + 1:02d} | Train Loss: {train_loss:.3f}, "
+            f"Train Acc: {train_acc:.2f}% | Test Loss: {test_loss:.3f}, "
+            f"Test Acc: {test_acc:.2f}%"
+        )
+
+    print("Training Done")
+
+    model.train()
+
+    test_loss = 0.0
+    all_predictions = []
+    all_labels = []
+    iterations = 50
+
+    with torch.no_grad():
+        for inputs, labels in test_loader:
+            inputs = inputs.to(device)
+            labels = labels.to(device)
+
+            # Approximate Bayesian Inference via repeated inference
+            mean_probabilities = torch.zeros(inputs.size(0), 1).to(device)
+            mean_logits = torch.zeros(inputs.size(0), 1).to(device)
+            for _ in range(iterations):
+                outputs = model(inputs)
+                logits = outputs["logits"]
+                probabilities = outputs["probabilities"]
+                mean_probabilities += probabilities
+                mean_logits += logits
+
+            mean_logits /= iterations
+            mean_probabilities /= iterations
+
+            loss = loss_fn(mean_logits, labels)
+            test_loss += loss.item() * inputs.size(0)
+
+            predictions = (mean_probabilities >= 0.5).float()
+
+            all_predictions.extend(predictions.cpu().numpy().flatten())
+            all_labels.extend(labels.cpu().numpy().flatten())
+
+    test_loss /= len(test_dataset)
+
+    accuracy = accuracy_score(all_labels, all_predictions)
+    precision = precision_score(all_labels, all_predictions, zero_division=0)
+    recall = recall_score(all_labels, all_predictions, zero_division=0)
+    f1 = f1_score(all_labels, all_predictions, zero_division=0)
+
+    print("\nTest Results")
+    print(f"Test Loss: {test_loss:.4f}")
+    print(f"Accuracy: {accuracy:.4f}")
+    print(f"Precision: {precision:.4f}")
+    print(f"Recall: {recall:.4f}")
+    print(f"F1 Score: {f1:.4f}")
+    print("Confusion Matrix:")
+    print(confusion_matrix(all_labels, all_predictions))
