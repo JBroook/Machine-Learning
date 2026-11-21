@@ -6,8 +6,17 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, Dataset
 import torch.nn.functional as F
-import os
-from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score, confusion_matrix
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    fbeta_score,
+    confusion_matrix,
+    precision_recall_curve,
+    auc,
+    average_precision_score
+)
 
 # Load Dataset
 current_dir = Path(".").resolve()
@@ -55,18 +64,18 @@ class BNN(nn.Module):
     def __init__(self, num_input_features=8) -> None:
         super().__init__()
 
-        dropout_rate = 0.2
+        dropout_rate = 0.14387336625765385
 
-        self.blinear1 = nn.Linear(num_input_features, 128)
+        self.blinear1 = nn.Linear(num_input_features, 256)
         self.dropout1 = nn.Dropout(p=dropout_rate)
 
-        self.blinear2 = nn.Linear(128, 64)
+        self.blinear2 = nn.Linear(256, 64)
         self.dropout2 = nn.Dropout(p=dropout_rate)
 
-        self.blinear3 = nn.Linear(64,32)
-        self.dropout3 = nn.Dropout(p=dropout_rate)
+        # self.blinear3 = nn.Linear(64,32)
+        # self.dropout3 = nn.Dropout(p=dropout_rate)
 
-        self.output = nn.Linear(32,1)
+        self.output = nn.Linear(64,1)
         self.sigmoid = nn.Sigmoid()
 
     def forward(self, x):
@@ -76,8 +85,8 @@ class BNN(nn.Module):
         x = F.gelu(self.blinear2(x))
         x = self.dropout2(x)
 
-        x = F.gelu(self.blinear3(x))
-        x = self.dropout3(x)
+        # x = F.gelu(self.blinear3(x))
+        # x = self.dropout3(x)
 
         x = self.output(x)
         results = {
@@ -103,7 +112,11 @@ if __name__ == '__main__':
     # Train Model
     epochs = 50
 
-    optimiser = torch.optim.Adam(model.parameters(), lr=3e-4)
+    optimiser = torch.optim.Adam(
+        model.parameters(), 
+        lr=0.004114913494303156,
+        weight_decay=1.093380242310527e-05
+    )
     loss_fn = nn.BCEWithLogitsLoss()
 
     print("Training Started")
@@ -160,7 +173,7 @@ if __name__ == '__main__':
                 mean_probabilities /= iterations
 
                 loss = loss_fn(mean_logits, labels)
-                predictions = (mean_probabilities > 0.5).float()
+                predictions = (mean_probabilities > 0.6225140119878101).float()
 
                 test_running_loss += loss.item() * inputs.size(0)
                 test_running_correct += (predictions == labels).sum().item()
@@ -174,14 +187,18 @@ if __name__ == '__main__':
             f"Test Acc: {test_acc:.2f}%"
         )
 
+    
     print("Training Done")
 
-    model.train()
+    model.train()  # Keep dropout active for Bayesian inference
 
     test_loss = 0.0
     all_predictions = []
+    all_probabilities = []
     all_labels = []
+
     iterations = 50
+    classification_threshold = 0.6225140119878101
 
     with torch.no_grad():
         for inputs, labels in test_loader:
@@ -191,10 +208,12 @@ if __name__ == '__main__':
             # Approximate Bayesian Inference via repeated inference
             mean_probabilities = torch.zeros(inputs.size(0), 1).to(device)
             mean_logits = torch.zeros(inputs.size(0), 1).to(device)
+
             for _ in range(iterations):
                 outputs = model(inputs)
                 logits = outputs["logits"]
                 probabilities = outputs["probabilities"]
+
                 mean_probabilities += probabilities
                 mean_logits += logits
 
@@ -204,17 +223,61 @@ if __name__ == '__main__':
             loss = loss_fn(mean_logits, labels)
             test_loss += loss.item() * inputs.size(0)
 
-            predictions = (mean_probabilities >= 0.5).float()
+            predictions = (
+                mean_probabilities >= classification_threshold
+            ).float()
 
-            all_predictions.extend(predictions.cpu().numpy().flatten())
-            all_labels.extend(labels.cpu().numpy().flatten())
+            all_predictions.extend(
+                predictions.cpu().numpy().flatten()
+            )
+
+            # Store probabilities for PR-AUC and AP
+            all_probabilities.extend(
+                mean_probabilities.cpu().numpy().flatten()
+            )
+
+            all_labels.extend(
+                labels.cpu().numpy().flatten()
+            )
 
     test_loss /= len(test_dataset)
 
+    # Calculate classification metrics
     accuracy = accuracy_score(all_labels, all_predictions)
-    precision = precision_score(all_labels, all_predictions, zero_division=0)
-    recall = recall_score(all_labels, all_predictions, zero_division=0)
-    f1 = f1_score(all_labels, all_predictions, zero_division=0)
+
+    precision = precision_score(
+        all_labels, all_predictions, zero_division=0
+    )
+
+    recall = recall_score(
+        all_labels, all_predictions, zero_division=0
+    )
+
+    f1 = f1_score(
+        all_labels, all_predictions, zero_division=0
+    )
+
+    # F0.5 Score
+    f05 = fbeta_score(
+        all_labels,
+        all_predictions,
+        beta=0.5,
+        zero_division=0
+    )
+
+    # PR AUC
+    pr_precision, pr_recall, _ = precision_recall_curve(
+        all_labels,
+        all_probabilities
+    )
+
+    pr_auc = auc(pr_recall, pr_precision)
+
+    # AP
+    ap = average_precision_score(
+        all_labels,
+        all_probabilities
+    )
 
     print("\nTest Results")
     print(f"Test Loss: {test_loss:.4f}")
@@ -222,5 +285,9 @@ if __name__ == '__main__':
     print(f"Precision: {precision:.4f}")
     print(f"Recall: {recall:.4f}")
     print(f"F1 Score: {f1:.4f}")
-    print("Confusion Matrix:")
+    print(f"F0.5 Score: {f05:.4f}")
+    print(f"PR-AUC: {pr_auc:.4f}")
+    print(f"Average Precision (AP): {ap:.4f}")
+
+    print("\nConfusion Matrix:")
     print(confusion_matrix(all_labels, all_predictions))
