@@ -2,6 +2,8 @@
 import pandas as pd
 from pathlib import Path
 import numpy as np
+import matplotlib.pyplot as plt
+import time
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, Dataset
@@ -75,7 +77,7 @@ class BNN(nn.Module):
         # self.blinear3 = nn.Linear(64,32)
         # self.dropout3 = nn.Dropout(p=dropout_rate)
 
-        self.output = nn.Linear(64,1)
+        self.output = nn.Linear(64, 1)
         self.sigmoid = nn.Sigmoid()
 
     def forward(self, x):
@@ -90,19 +92,19 @@ class BNN(nn.Module):
 
         x = self.output(x)
         results = {
-            "logits" : x,
-            "probabilities" : self.sigmoid(x)
+            "logits": x,
+            "probabilities": self.sigmoid(x)
         }
 
         return results
 
 if __name__ == '__main__':
-    device ="cuda" if torch.cuda.is_available() else "cpu"
+    device = "cuda" if torch.cuda.is_available() else "cpu"
 
     print(torch.__version__)
     print(torch.version.cuda)
     print(torch.cuda.is_available())
-    print("Device:",device)
+    print("Device:", device)
 
     # Instantiate Model
     model = BNN(num_input_features=x_train.shape[1])
@@ -119,6 +121,7 @@ if __name__ == '__main__':
     )
     loss_fn = nn.BCEWithLogitsLoss()
 
+    training_start = time.perf_counter()
     print("Training Started")
 
     for epoch in range(epochs):
@@ -144,11 +147,10 @@ if __name__ == '__main__':
             running_correct += correct.item()
             running_total += total
 
-
         train_loss = running_loss / len(train_loader)
         train_acc = running_correct / running_total * 100
 
-        model.train() # keep dropout active
+        model.train()  # keep dropout active
         test_running_loss = 0
         test_running_correct = 0
         test_running_total = 0
@@ -159,7 +161,7 @@ if __name__ == '__main__':
             for inputs, labels in test_loader:
                 inputs = inputs.to(device)
                 labels = labels.to(device)
-                 # Approximate Bayesian Inference via repeated inference
+                # Approximate Bayesian Inference via repeated inference
                 mean_probabilities = torch.zeros(inputs.size(0), 1).to(device)
                 mean_logits = torch.zeros(inputs.size(0), 1).to(device)
                 for _ in range(iterations):
@@ -187,8 +189,16 @@ if __name__ == '__main__':
             f"Test Acc: {test_acc:.2f}%"
         )
 
-    
+    training_elapsed = time.perf_counter() - training_start
+    print(f"Total Training Time: {training_elapsed:.2f} seconds")
     print("Training Done")
+
+    # Save Model to XGBoostModels folder
+    save_dir = current_dir / "XGBoostModels"
+    save_dir.mkdir(parents=True, exist_ok=True)
+    model_save_path = save_dir / "bnn_model.pth"
+    torch.save(model.state_dict(), model_save_path)
+    print(f"Model saved to: {model_save_path}")
 
     model.train()  # Keep dropout active for Bayesian inference
 
@@ -245,19 +255,19 @@ if __name__ == '__main__':
     # Calculate classification metrics
     accuracy = accuracy_score(all_labels, all_predictions)
 
-    precision = precision_score(
-        all_labels, all_predictions, zero_division=0
+    # Per-class precision and recall (index 0 = Class 0, index 1 = Class 1)
+    precision_per_class = precision_score(
+        all_labels, all_predictions, average=None, zero_division=0
     )
-
-    recall = recall_score(
-        all_labels, all_predictions, zero_division=0
+    recall_per_class = recall_score(
+        all_labels, all_predictions, average=None, zero_division=0
     )
 
     f1 = f1_score(
         all_labels, all_predictions, zero_division=0
     )
 
-    # F0.5 Score
+    # F0.5 Score (positive class)
     f05 = fbeta_score(
         all_labels,
         all_predictions,
@@ -270,7 +280,6 @@ if __name__ == '__main__':
         all_labels,
         all_probabilities
     )
-
     pr_auc = auc(pr_recall, pr_precision)
 
     # AP
@@ -282,12 +291,42 @@ if __name__ == '__main__':
     print("\nTest Results")
     print(f"Test Loss: {test_loss:.4f}")
     print(f"Accuracy: {accuracy:.4f}")
-    print(f"Precision: {precision:.4f}")
-    print(f"Recall: {recall:.4f}")
-    print(f"F1 Score: {f1:.4f}")
-    print(f"F0.5 Score: {f05:.4f}")
+    print(f"Class 0 - Precision: {precision_per_class[0]:.4f} | Recall: {recall_per_class[0]:.4f}")
+    print(f"Class 1 - Precision: {precision_per_class[1]:.4f} | Recall: {recall_per_class[1]:.4f}")
+    print(f"F1 Score (Class 1): {f1:.4f}")
+    print(f"F0.5 Score (Class 1): {f05:.4f}")
     print(f"PR-AUC: {pr_auc:.4f}")
     print(f"Average Precision (AP): {ap:.4f}")
 
     print("\nConfusion Matrix:")
     print(confusion_matrix(all_labels, all_predictions))
+
+    # Plot Precision-Recall Curve
+    plt.figure(figsize=(8, 6))
+    plt.plot(
+        pr_recall,
+        pr_precision,
+        color="blue",
+        linewidth=2,
+        label=f"BNN (PR-AUC = {pr_auc:.4f})"
+    )
+    plt.axhline(
+        y=0.11,
+        color="red",
+        linestyle="--",
+        linewidth=1.5,
+        label="Random Classifier Baseline (0.11)"
+    )
+    plt.xlabel("Recall")
+    plt.ylabel("Precision")
+    plt.title("Precision-Recall Curve (BNN)")
+    plt.xlim([0.0, 1.0])
+    plt.ylim([0.0, 1.05])
+    plt.legend(loc="upper right")
+    plt.grid(True, alpha=0.3)
+    plt.tight_layout()
+
+    plot_save_path = save_dir / "bnn_pr_auc_curve.png"
+    plt.savefig(plot_save_path, dpi=300)
+    print(f"PR-AUC plot saved to: {plot_save_path}")
+    plt.show()
