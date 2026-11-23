@@ -193,8 +193,8 @@ if __name__ == '__main__':
     print(f"Total Training Time: {training_elapsed:.2f} seconds")
     print("Training Done")
 
-    # Save Model to XGBoostModels folder
-    save_dir = current_dir / "XGBoostModels"
+    # Save Model to BNNModels folder
+    save_dir = current_dir / "BNNModels"
     save_dir.mkdir(parents=True, exist_ok=True)
     model_save_path = save_dir / "bnn_model.pth"
     torch.save(model.state_dict(), model_save_path)
