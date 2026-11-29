@@ -1,0 +1,13 @@
+pandas
+scikit-learn
+torch
+torchvision
+optuna
+plotly
+matplotlib
+numpy
+seaborn
+scipy
+xgboost
+imbalanced-learn
+joblib
